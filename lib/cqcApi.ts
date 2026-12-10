@@ -6,7 +6,9 @@ const BASE_URL = 'https://api.service.cqc.org.uk/public/v1'
 const PARTNER_CODE = 'PolicyHub' // CQC asks every caller to identify itself
 const TIMEOUT_MS = 20000
 
-export class CqcApiError extends Error {}
+export class CqcApiError extends Error {
+  constructor(message: string, readonly status?: number) { super(message) }
+}
 
 function apiKey() {
   const key = process.env.CQC_API_KEY
@@ -24,21 +26,44 @@ async function cqcFetch(path: string, accept = 'application/json') {
   })
   if (res.status === 401 || res.status === 403) throw new CqcApiError('CQC rejected the API key. Check CQC_API_KEY on Vercel is the Syndication primary key.')
   if (res.status === 429) throw new CqcApiError('CQC is limiting requests. Wait a minute, then press Update again to carry on.')
-  if (!res.ok) throw new CqcApiError(`CQC returned an error (${res.status}) for ${path}`)
+  if (!res.ok) {
+    // Include CQC's own explanation, which says which part of the request it didn't accept
+    const detail = (await res.text().catch(() => '')).replace(/\s+/g, ' ').trim().slice(0, 200)
+    throw new CqcApiError(`CQC returned an error (${res.status}) for ${path}${detail ? `: ${detail}` : ''}`, res.status)
+  }
   return res
 }
 
 export type LocationPage = { locationIds: string[]; page: number; totalPages: number; total: number }
 
-// One page of locations inspected by CQC's primary medical services directorate
-// (GP practices, plus some urgent care and independent doctors, filtered out later)
-export async function listPrimaryCareLocations(page: number, perPage = 1000): Promise<LocationPage> {
-  const params = new URLSearchParams({
-    page: String(page),
-    perPage: String(perPage),
-    inspectionDirectorate: 'Primary medical services',
-  })
-  const res = await cqcFetch(`/locations?${params}`)
+// Ways of asking CQC for GP practices, tried in order. Since CQC moved its API to
+// api.service.cqc.org.uk not every older filter is accepted, so if CQC rejects one (400)
+// the next is tried. The order is fixed, so every step pages through the same list.
+// Anything that isn't a registered GP practice is filtered out later (isGpPractice).
+const LOCATION_QUERIES: Record<string, string>[] = [
+  { gacServiceTypeDescription: 'Doctors/GPs', perPage: '1000' },
+  { primaryInspectionCategoryName: 'GP Practices', perPage: '1000' },
+  { inspectionDirectorate: 'Primary medical services', perPage: '1000' },
+  { gacServiceTypeDescription: 'Doctors/GPs', perPage: '500' },
+]
+let workingQuery: number | null = null
+
+// One page of GP practice locations (plus some independent doctors, filtered out later)
+export async function listPrimaryCareLocations(page: number): Promise<LocationPage> {
+  let res: Response | null = null
+  let lastError: CqcApiError | null = null
+  for (let i = workingQuery ?? 0; i < LOCATION_QUERIES.length; i++) {
+    const params = new URLSearchParams({ page: String(page), ...LOCATION_QUERIES[i] })
+    try {
+      res = await cqcFetch(`/locations?${params}`)
+      workingQuery = i
+      break
+    } catch (e) {
+      if (!(e instanceof CqcApiError) || e.status !== 400 || workingQuery !== null) throw e
+      lastError = e
+    }
+  }
+  if (!res) throw lastError ?? new CqcApiError('CQC would not list GP practices.')
   const body = await res.json() as { locations?: { locationId?: string }[]; totalPages?: number; total?: number }
   return {
     locationIds: (body.locations ?? []).map(l => l.locationId).filter((id): id is string => !!id),
