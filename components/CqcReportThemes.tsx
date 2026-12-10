@@ -88,11 +88,22 @@ export default function CqcReportThemes({ isManager }: { isManager: boolean }) {
         }
 
         let found = 0
+        let failed = 0
+        let notGp = 0
+        let firstError = ''
         for (let i = 0; i < ids.length; i += LOCATIONS_PER_STEP) {
           stopped()
-          setProgress(`Finding recent reports: ${Math.min(i + LOCATIONS_PER_STEP, ids.length)} of ${ids.length} practices checked, ${found} reports found`)
-          const r = await step<{ found: number }>({ step: 'locations', locationIds: ids.slice(i, i + LOCATIONS_PER_STEP), since: sinceText })
+          setProgress(`Finding recent reports: ${Math.min(i + LOCATIONS_PER_STEP, ids.length)} of ${ids.length} locations checked, ${found} reports found`
+            + (notGp ? `, ${notGp} not GP practices` : '') + (failed ? `, ${failed} couldn’t be checked` : ''))
+          const r = await step<{ found: number; failed?: number; notGp?: number; firstError?: string }>({ step: 'locations', locationIds: ids.slice(i, i + LOCATIONS_PER_STEP), since: sinceText })
           found += r.found
+          failed += r.failed ?? 0
+          notGp += r.notGp ?? 0
+          if (!firstError && r.firstError) firstError = r.firstError
+          // Stop early rather than check thousands of locations if nothing is being found
+          if (i >= 600 && found === 0) {
+            throw new Error(`No reports found in the first ${i + LOCATIONS_PER_STEP} locations (${notGp} not GP practices, ${failed} couldn’t be checked${firstError ? `: ${firstError}` : ''}). The update was stopped.`)
+          }
         }
       }
       await readAndSummarise()
