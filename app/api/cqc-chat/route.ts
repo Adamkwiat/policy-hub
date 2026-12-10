@@ -73,7 +73,7 @@ ${STANDARD_GUIDANCE}
 The policy is called "${doc.name}". An earlier automated CQC check gave this result:
 ${review}
 
-${inspectionText ? `What CQC inspectors have picked up on at other GP practices in this area, from their published inspection reports over the last two years ("MUST" items were breaches of regulations, "SHOULD" items were improvements CQC asked for). Use it to explain what inspectors look for. A "SHOULD" item this policy doesn't cover can be an optional good-practice suggestion; a "MUST" item it doesn't cover is worth pointing out. Only mention ones that are relevant to the question.
+${inspectionText ? `What CQC inspectors have picked up on at other GP practices in this area, from their published inspection reports over the last four years ("MUST" items were breaches of regulations, "SHOULD" items were improvements CQC asked for). Use it to explain what inspectors look for. A "SHOULD" item this policy doesn't cover can be an optional good-practice suggestion; a "MUST" item it doesn't cover is worth pointing out. Only mention ones that are relevant to the question.
 ${inspectionText}
 
 ` : ''}Answer the manager's questions about this policy and that check: explain what a finding means, why CQC inspectors would look for it, and what the policy could say to address it. When suggesting wording, keep it practical and specific to a GP surgery. Base your answers on the policy text below; if the policy doesn't say something, say so rather than assuming.

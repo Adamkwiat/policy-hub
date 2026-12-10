@@ -137,8 +137,12 @@ export async function gpReportsSince(locationId: string, since: string, check?: 
       categories: d.inspectionCategories,
       gac: d.gacServiceTypes,
       reports: (d.reports ?? []).slice(0, 3),
-      keys: Object.keys(d),
-    }).slice(0, 1500),
+      lastReport: (d as Record<string, unknown>).lastReport,
+      lastInspection: (d as Record<string, unknown>).lastInspection,
+      // New single assessment framework data, to see whether it could be used too
+      assessment: (d as Record<string, unknown>).assessment,
+      assessmentServiceGroup: (d as Record<string, unknown>).assessmentServiceGroup,
+    }).slice(0, 3000),
   })
   if (!gp) return []
   return recent
