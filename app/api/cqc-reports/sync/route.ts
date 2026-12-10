@@ -65,12 +65,21 @@ async function locationsStep(locationIds: string[], since: string) {
   const queue = locationIds.slice(0, MAX_LOCATIONS_PER_STEP)
   const rows: Record<string, unknown>[] = []
   let failed = 0
+  let notGp = 0
+  let noRecent = 0
+  let firstError = ''
+  let sample = ''
 
   async function worker() {
     while (queue.length) {
       const id = queue.shift()!
       try {
-        for (const r of await gpReportsSince(id, since)) {
+        const reports = await gpReportsSince(id, since, c => {
+          if (!sample) sample = c.summary
+          if (!c.gp) notGp++
+          else if (!c.recent) noRecent++
+        })
+        for (const r of reports) {
           rows.push({
             link_id: r.linkId,
             location_id: r.locationId,
@@ -83,6 +92,7 @@ async function locationsStep(locationIds: string[], since: string) {
       } catch (e) {
         if (e instanceof CqcApiError && /API key|limiting/.test(e.message)) throw e
         failed++
+        if (!firstError) firstError = e instanceof Error ? e.message.slice(0, 300) : String(e)
       }
     }
   }
@@ -94,7 +104,9 @@ async function locationsStep(locationIds: string[], since: string) {
     const { error } = await supabase.from('cqc_reports').upsert(rows, { onConflict: 'link_id', ignoreDuplicates: true })
     if (error) throw new StepError(`Could not save reports: ${error.message}`)
   }
-  return { found: rows.length, failed }
+  // One line per step in the Vercel logs, so a run that finds nothing can be diagnosed
+  console.log(`CQC locations step: ${locationIds.length} checked, ${rows.length} reports found, ${notGp} not GP practices, ${noRecent} GP practices without recent reports, ${failed} failed${firstError ? ` (first error: ${firstError})` : ''}. Sample: ${sample}`)
+  return { found: rows.length, failed, notGp, noRecent, firstError }
 }
 
 const AREA_LIST = THEME_AREAS.map(a => `- ${a}`).join('\n')

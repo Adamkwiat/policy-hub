@@ -108,19 +108,40 @@ type LocationDetail = {
 }
 
 function isGpPractice(d: LocationDetail) {
-  if (d.registrationStatus && d.registrationStatus !== 'Registered') return false
-  if (d.inspectionCategories?.length) return d.inspectionCategories.some(c => /gp practices/i.test(c.name ?? ''))
+  if (d.registrationStatus && !/^registered$/i.test(d.registrationStatus)) return false
+  const categories = (d.inspectionCategories ?? []).map(c => c.name ?? '')
+  if (categories.some(n => /gp practice/i.test(n))) return true
+  // Clearly some other kind of service (independent doctor, urgent care, online provider)
+  if (categories.some(n => /independent|urgent|out of hours|online|ambulance|dental/i.test(n))) return false
   return (d.gacServiceTypes ?? []).some(s => /doctors\/gps/i.test(`${s.name ?? ''} ${s.description ?? ''}`))
 }
 
+// What one location looked like, for working out why no reports were found
+export type LocationCheck = { gp: boolean; reports: number; recent: number; summary: string }
+
 // The GP practice's inspection reports published on or after `since` (YYYY-MM-DD).
 // Returns [] for locations that aren't registered GP practices.
-export async function gpReportsSince(locationId: string, since: string): Promise<CqcReportRef[]> {
+export async function gpReportsSince(locationId: string, since: string, check?: (c: LocationCheck) => void): Promise<CqcReportRef[]> {
   const res = await cqcFetch(`/locations/${encodeURIComponent(locationId)}`)
   const d = await res.json() as LocationDetail
-  if (!isGpPractice(d)) return []
-  return (d.reports ?? [])
-    .filter(r => r.linkId && r.reportDate && r.reportDate.slice(0, 10) >= since && (!r.reportType || r.reportType === 'Location'))
+  const gp = isGpPractice(d)
+  const recent = (d.reports ?? [])
+    .filter(r => r.linkId && r.reportDate && r.reportDate.slice(0, 10) >= since && (!r.reportType || /location/i.test(r.reportType)))
+  check?.({
+    gp,
+    reports: d.reports?.length ?? 0,
+    recent: recent.length,
+    summary: JSON.stringify({
+      id: locationId,
+      status: d.registrationStatus,
+      categories: d.inspectionCategories,
+      gac: d.gacServiceTypes,
+      reports: (d.reports ?? []).slice(0, 3),
+      keys: Object.keys(d),
+    }).slice(0, 1500),
+  })
+  if (!gp) return []
+  return recent
     .map(r => ({
       linkId: r.linkId!,
       locationId,
