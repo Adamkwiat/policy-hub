@@ -36,40 +36,55 @@ async function cqcFetch(path: string, accept = 'application/json') {
 export type LocationPage = { locationIds: string[]; page: number; totalPages: number; total: number }
 
 // Ways of asking CQC for GP practices, tried in order. Since CQC moved its API to
-// api.service.cqc.org.uk not every older filter is accepted, so if CQC rejects one (400)
-// the next is tried. The order is fixed, so every step pages through the same list.
+// api.service.cqc.org.uk not every older filter is accepted, and filter values are case
+// sensitive, so a filter CQC rejects (400) or that matches nothing is skipped. The first
+// one that returns locations is used for every page, so all steps page through one list.
 // Anything that isn't a registered GP practice is filtered out later (isGpPractice).
 const LOCATION_QUERIES: Record<string, string>[] = [
-  { gacServiceTypeDescription: 'Doctors/GPs', perPage: '1000' },
-  { primaryInspectionCategoryName: 'GP Practices', perPage: '1000' },
-  { inspectionDirectorate: 'Primary medical services', perPage: '1000' },
-  { gacServiceTypeDescription: 'Doctors/GPs', perPage: '500' },
+  { gacServiceTypeDescription: 'Doctors/GPs' },
+  { gacServiceTypeDescription: 'Doctors/Gps' },
+  { gacServiceTypeDescription: 'Doctors/gps' },
+  { primaryInspectionCategoryName: 'GP Practices' },
+  { inspectionDirectorate: 'Primary medical services' },
+  { inspectionDirectorate: 'Primary Medical Services' },
 ]
+const PER_PAGE = '1000'
 let workingQuery: number | null = null
+
+function describe(q: Record<string, string>) {
+  return Object.entries(q).map(([k, v]) => `${k}=${v}`).join('&')
+}
+
+type LocationsBody = { locations?: { locationId?: string }[]; totalPages?: number; total?: number }
 
 // One page of GP practice locations (plus some independent doctors, filtered out later)
 export async function listPrimaryCareLocations(page: number): Promise<LocationPage> {
-  let res: Response | null = null
-  let lastError: CqcApiError | null = null
-  for (let i = workingQuery ?? 0; i < LOCATION_QUERIES.length; i++) {
-    const params = new URLSearchParams({ page: String(page), ...LOCATION_QUERIES[i] })
+  const tried: string[] = []
+  const candidates = workingQuery !== null ? [workingQuery] : LOCATION_QUERIES.map((_, i) => i)
+  for (const i of candidates) {
+    const params = new URLSearchParams({ page: String(page), perPage: PER_PAGE, ...LOCATION_QUERIES[i] })
+    let body: LocationsBody
     try {
-      res = await cqcFetch(`/locations?${params}`)
-      workingQuery = i
-      break
+      body = await (await cqcFetch(`/locations?${params}`)).json() as LocationsBody
     } catch (e) {
       if (!(e instanceof CqcApiError) || e.status !== 400 || workingQuery !== null) throw e
-      lastError = e
+      tried.push(`${describe(LOCATION_QUERIES[i])} (not accepted)`)
+      continue
+    }
+    const total = body.total ?? 0
+    if (total === 0 && workingQuery === null) {
+      tried.push(`${describe(LOCATION_QUERIES[i])} (0 locations)`)
+      continue
+    }
+    workingQuery = i
+    return {
+      locationIds: (body.locations ?? []).map(l => l.locationId).filter((id): id is string => !!id),
+      page,
+      totalPages: body.totalPages ?? 1,
+      total,
     }
   }
-  if (!res) throw lastError ?? new CqcApiError('CQC would not list GP practices.')
-  const body = await res.json() as { locations?: { locationId?: string }[]; totalPages?: number; total?: number }
-  return {
-    locationIds: (body.locations ?? []).map(l => l.locationId).filter((id): id is string => !!id),
-    page,
-    totalPages: body.totalPages ?? 1,
-    total: body.total ?? 0,
-  }
+  throw new CqcApiError(`CQC would not list GP practices with any of the filters tried: ${tried.join('; ')}`)
 }
 
 export type CqcReportRef = {
