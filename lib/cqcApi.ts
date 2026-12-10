@@ -3,7 +3,6 @@
 // Vercel as CQC_API_KEY. Server-side only.
 
 const BASE_URL = 'https://api.service.cqc.org.uk/public/v1'
-const PARTNER_CODE = 'PolicyHub' // CQC asks every caller to identify itself
 const TIMEOUT_MS = 20000
 
 export class CqcApiError extends Error {
@@ -18,7 +17,7 @@ function apiKey() {
 
 async function cqcFetch(path: string, accept = 'application/json') {
   const url = new URL(BASE_URL + path)
-  url.searchParams.set('partnerCode', PARTNER_CODE)
+  // No partnerCode: the old API asked for one, but the new one rejects it
   const res = await fetch(url, {
     headers: { 'Ocp-Apim-Subscription-Key': apiKey(), Accept: accept },
     signal: AbortSignal.timeout(TIMEOUT_MS),
