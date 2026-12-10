@@ -36,9 +36,15 @@ export default function CqcReportThemes({ isManager }: { isManager: boolean }) {
     const { data, error: themeError } = await supabase
       .from('cqc_report_themes')
       .select('area, themes, report_count, updated_at')
-    // The tables are created by supabase/010_cqc_inspection_reports.sql
-    setReady(!themeError)
-    if (themeError) return
+    // The tables are created by supabase/010_cqc_inspection_reports.sql. Only a missing
+    // table means that hasn't been run; any other error (such as being signed out) is shown.
+    if (themeError) {
+      const missing = themeError.code === '42P01' || /does not exist|schema cache/i.test(themeError.message)
+      setReady(!missing)
+      if (!missing) setError(`Could not load the inspection findings (${themeError.message}). Refresh the page, signing in again if asked.`)
+      return
+    }
+    setReady(true)
     setThemes(((data ?? []) as ThemeRow[]).sort((a, b) => THEME_AREAS.indexOf(a.area) - THEME_AREAS.indexOf(b.area)))
     const count = async (status: string) =>
       (await supabase.from('cqc_reports').select('link_id', { count: 'exact', head: true }).eq('status', status)).count ?? 0
