@@ -75,7 +75,8 @@ async function locationsStep(locationIds: string[], since: string) {
       const id = queue.shift()!
       try {
         const reports = await gpReportsSince(id, since, c => {
-          if (!sample) sample = c.summary
+          // Prefer a sample that shows the newer assessment data
+          if (!sample || (!sample.includes('"assessment":') && c.summary.includes('"assessment":'))) sample = c.summary
           if (!c.gp) notGp++
           else if (!c.recent) noRecent++
         })

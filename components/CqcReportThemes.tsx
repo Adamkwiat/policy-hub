@@ -5,7 +5,7 @@ import { supabase } from '@/lib/supabase'
 import { logAction } from '@/lib/audit'
 import { THEME_AREAS, type ThemeRow } from '@/lib/cqcThemes'
 
-const YEARS_BACK = 2
+const YEARS_BACK = 4 // CQC has published few full GP reports since its single assessment framework began, so go back to late 2022
 const LOCATIONS_PER_STEP = 60
 
 type Counts = { done: number; pending: number; failed: number }
@@ -101,7 +101,7 @@ export default function CqcReportThemes({ isManager }: { isManager: boolean }) {
           notGp += r.notGp ?? 0
           if (!firstError && r.firstError) firstError = r.firstError
           // Stop early rather than check thousands of locations if nothing is being found
-          if (i >= 600 && found === 0) {
+          if (i >= 1500 && found === 0) {
             throw new Error(`No reports found in the first ${i + LOCATIONS_PER_STEP} locations (${notGp} not GP practices, ${failed} couldn’t be checked${firstError ? `: ${firstError}` : ''}). The update was stopped.`)
           }
         }
