@@ -89,6 +89,8 @@ export async function listPrimaryCareLocations(page: number): Promise<LocationPa
 
 export type CqcReportRef = {
   linkId: string
+  source: 'report' | 'assessment'
+  text?: string // for an assessment, its text from the location's data
   locationId: string
   locationName: string
   region: string | null
@@ -105,6 +107,35 @@ type LocationDetail = {
   gacServiceTypes?: { name?: string; description?: string }[]
   currentRatings?: { overall?: { rating?: string } }
   reports?: { linkId?: string; reportDate?: string; reportType?: string }[]
+  assessment?: unknown[]
+}
+
+// Turn one single assessment framework assessment into readable text: every piece of
+// text in it (overall and quality statement commentary, ratings, titles), HTML removed.
+function assessmentToText(a: unknown): string {
+  const lines: string[] = []
+  const walk = (v: unknown, key: string) => {
+    if (typeof v === 'string') {
+      const text = v.replace(/<\/(p|li|h\d)>/gi, '\n').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, ' ')
+        .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#39;|&rsquo;/g, "'")
+        .replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim()
+      // Skip ids, codes and dates; keep names, ratings and commentary
+      if (text && !/id$|uri$|url$|code$|date|time$/i.test(key)) lines.push(`${key}: ${text}`)
+    } else if (Array.isArray(v)) {
+      v.forEach(item => walk(item, key))
+    } else if (v && typeof v === 'object') {
+      for (const [k, child] of Object.entries(v)) walk(child, k)
+    }
+  }
+  walk(a, 'assessment')
+  return lines.join('\n')
+}
+
+function assessmentDate(a: unknown): string | null {
+  if (!a || typeof a !== 'object') return null
+  const o = a as Record<string, unknown>
+  const raw = o.assessmentPlanPublishedDateTime ?? o.publishedDate ?? o.publicationDate
+  return typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}/.test(raw) ? raw.slice(0, 10) : null
 }
 
 function isGpPractice(d: LocationDetail) {
@@ -142,18 +173,35 @@ export async function gpReportsSince(locationId: string, since: string, check?: 
       // New single assessment framework data, to see whether it could be used too
       assessment: (d as Record<string, unknown>).assessment,
       assessmentServiceGroup: (d as Record<string, unknown>).assessmentServiceGroup,
-    }).slice(0, 3000),
+    }).slice(0, 800),
   })
   if (!gp) return []
-  return recent
+  const assessments: CqcReportRef[] = (d.assessment ?? []).flatMap(a => {
+    const date = assessmentDate(a)
+    if (!date || date < since) return []
+    const text = assessmentToText(a)
+    if (text.length < 200) return []
+    return [{
+      linkId: `assessment-${locationId}-${date}`,
+      source: 'assessment' as const,
+      text,
+      locationId,
+      locationName: d.name ?? locationId,
+      region: d.region ?? null,
+      reportDate: date,
+      rating: d.currentRatings?.overall?.rating ?? null,
+    }]
+  })
+  return [...assessments, ...recent
     .map(r => ({
       linkId: r.linkId!,
+      source: 'report' as const,
       locationId,
       locationName: d.name ?? locationId,
       region: d.region ?? null,
       reportDate: r.reportDate!.slice(0, 10),
       rating: d.currentRatings?.overall?.rating ?? null,
-    }))
+    }))]
 }
 
 // The plain text of a published report

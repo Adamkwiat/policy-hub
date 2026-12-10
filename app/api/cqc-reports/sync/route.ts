@@ -83,6 +83,8 @@ async function locationsStep(locationIds: string[], since: string) {
         for (const r of reports) {
           rows.push({
             link_id: r.linkId,
+            source: r.source,
+            source_text: r.text ?? null,
             location_id: r.locationId,
             location_name: r.locationName,
             region: r.region,
@@ -129,7 +131,7 @@ async function extractFindings(text: string): Promise<ReportFinding[]> {
     temperature: 0,
     messages: [{
       role: 'user',
-      content: `Below is a CQC inspection report for a GP practice in England. List what CQC found the practice had to put right. Include:
+      content: `Below is a CQC inspection report or assessment for a GP practice in England. List what CQC found the practice had to put right. Include:
 - "must": actions the practice MUST take (breaches of regulations, requirement notices, warning notices)
 - "should": actions the practice SHOULD take to improve
 - "shortcoming": other clear criticisms in the findings that aren't listed as an action
@@ -157,7 +159,7 @@ async function readStep() {
   const supabase = await serverSupabase()
   const { data: pending, error } = await supabase
     .from('cqc_reports')
-    .select('link_id')
+    .select('link_id, source_text')
     .eq('status', 'pending')
     .order('report_date', { ascending: false })
     .limit(REPORTS_PER_STEP)
@@ -165,9 +167,10 @@ async function readStep() {
 
   let read = 0
   let failed = 0
-  await Promise.all((pending ?? []).map(async ({ link_id }) => {
+  await Promise.all((pending ?? []).map(async ({ link_id, source_text }) => {
     try {
-      const text = await reportText(link_id)
+      // Newer assessments carry their text; older inspections are fetched as reports
+      const text = source_text ?? await reportText(link_id)
       const findings = text.length > 200 ? await extractFindings(text) : []
       const { error: saveError } = await supabase.from('cqc_reports')
         .update({ status: 'done', findings, error: null, read_at: new Date().toISOString() })
