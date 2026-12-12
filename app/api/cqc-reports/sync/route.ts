@@ -14,6 +14,7 @@ const LOCATION_CONCURRENCY = 6
 const REPORTS_PER_STEP = 3
 const MAX_REPORT_CHARS = 60000
 const MAX_FINDINGS_PER_AREA = 400
+const MAX_FINDINGS_PER_REPORT = 30
 const MAX_THEMES_PER_AREA = 15
 const MAX_PRIMARY_CARE_LOCATIONS = 20000 // far more than this means CQC ignored the filter
 
@@ -41,16 +42,49 @@ export async function POST(request: Request) {
       case 'locations': return Response.json(await locationsStep(body.locationIds ?? [], body.since ?? ''))
       case 'read': return Response.json(await readStep())
       case 'summarise': return Response.json(await summariseStep(body.area ?? ''))
+      case 'retry': return Response.json(await retryStep())
       default: return Response.json({ error: 'Unknown step' }, { status: 400 })
     }
   } catch (e) {
     console.error(`CQC reports ${body.step} step failed:`, e)
+    const aiProblem = aiAccountProblem(e)
+    if (aiProblem) return Response.json({ error: aiProblem.message, retry: aiProblem.retry }, { status: 502 })
     const message = e instanceof CqcApiError || e instanceof StepError ? e.message : 'Something went wrong talking to CQC. Press Update again to carry on.'
-    return Response.json({ error: message }, { status: 502 })
+    // Anything not explained is treated as a passing problem, so the page tries the step again
+    return Response.json({ error: message, retry: !(e instanceof CqcApiError || e instanceof StepError) }, { status: 502 })
   }
 }
 
 class StepError extends Error {}
+
+// Problems with the AI account or service affect every report, so they stop the update
+// (leaving reports unread) instead of marking each report as failed.
+// retry: true means it should pass on its own, so the page waits and tries again.
+function aiAccountProblem(e: unknown): { message: string; retry: boolean } | null {
+  if (!(e instanceof Anthropic.APIError)) return null
+  const text = e.message ?? ''
+  if (/credit balance/i.test(text)) {
+    return { message: 'The AI account has run out of credit, so reading stopped. Top it up in the Anthropic Console, then press Carry on.', retry: false }
+  }
+  if (e.status === 401 || e.status === 403) {
+    return { message: 'The AI service turned down the app’s key (ANTHROPIC_API_KEY on Vercel), so reading stopped.', retry: false }
+  }
+  if (e.status === 429 || e.status === 529 || (e.status ?? 0) >= 500) {
+    return { message: 'The AI service is busy.', retry: true }
+  }
+  return null
+}
+
+// Reports that couldn't be read go back on the list to be read again
+async function retryStep() {
+  const supabase = await serverSupabase()
+  const { data, error } = await supabase.from('cqc_reports')
+    .update({ status: 'pending', error: null })
+    .eq('status', 'failed')
+    .select('link_id')
+  if (error) throw new StepError(`Could not reset reports: ${error.message}`)
+  return { reset: data?.length ?? 0 }
+}
 
 async function listStep(page: number) {
   const result = await listPrimaryCareLocations(page)
@@ -127,7 +161,7 @@ function normaliseFindings(value: unknown): ReportFinding[] {
 async function extractFindings(text: string): Promise<ReportFinding[]> {
   const message = await anthropic.messages.create({
     model: MODEL,
-    max_tokens: 3000,
+    max_tokens: 8000,
     temperature: 0,
     messages: [{
       role: 'user',
@@ -136,7 +170,7 @@ async function extractFindings(text: string): Promise<ReportFinding[]> {
 - "should": actions the practice SHOULD take to improve
 - "shortcoming": other clear criticisms in the findings that aren't listed as an action
 
-Write each finding as one short, general sentence about what was wrong or missing, so it can be compared across practices (e.g. "Not all staff had safeguarding training at the level required for their role"). Leave out the practice's name, staff names, patient details and anything the practice did well. Don't repeat the same point.
+Write each finding as one short, general sentence about what was wrong or missing, so it can be compared across practices (e.g. "Not all staff had safeguarding training at the level required for their role"). Leave out the practice's name, staff names, patient details and anything the practice did well. Don't repeat the same point. List at most ${MAX_FINDINGS_PER_REPORT} findings, the most serious first.
 
 Give each finding the ONE policy area it best belongs to, using exactly one of these names:
 ${AREA_LIST}
@@ -151,6 +185,7 @@ ${text.slice(0, MAX_REPORT_CHARS)}`,
     }],
   })
   const reply = message.content[0].type === 'text' ? message.content[0].text : ''
+  if (message.stop_reason === 'max_tokens') throw new Error('The AI’s answer was too long and was cut off')
   const parsed = JSON.parse(reply.match(/\{[\s\S]*\}/)?.[0] ?? reply)
   return normaliseFindings(parsed.findings)
 }
@@ -178,7 +213,7 @@ async function readStep() {
       if (saveError) throw new StepError(`Could not save findings: ${saveError.message}`)
       read++
     } catch (e) {
-      if (e instanceof StepError || (e instanceof CqcApiError && /API key|limiting/.test(e.message))) throw e
+      if (e instanceof StepError || aiAccountProblem(e) || (e instanceof CqcApiError && /API key|limiting/.test(e.message))) throw e
       console.error(`Could not read CQC report ${link_id}:`, e)
       await supabase.from('cqc_reports')
         .update({ status: 'failed', error: e instanceof Error ? e.message.slice(0, 300) : 'Could not read', read_at: new Date().toISOString() })
