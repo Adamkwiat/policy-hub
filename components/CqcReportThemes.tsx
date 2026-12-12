@@ -10,15 +10,61 @@ const LOCATIONS_PER_STEP = 60
 
 type Counts = { done: number; pending: number; failed: number }
 
-async function step<T>(body: Record<string, unknown>): Promise<T> {
-  const res = await fetch('/api/cqc-reports/sync', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  })
-  const data = await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error(data.error ?? 'Something went wrong')
-  return data as T
+const RETRY_WAITS = [5, 10, 20, 30, 60, 60, 60, 120, 120, 120, 300, 300] // seconds; about 20 minutes in all
+
+class StoppedError extends Error {}
+
+const wait = (seconds: number) => new Promise(resolve => setTimeout(resolve, seconds * 1000))
+
+// One step of the update. A lost connection, a step that ran out of time or a busy AI service
+// is tried again after a pause, so a long update rides out a Wi-Fi drop or a sleeping laptop.
+async function step<T>(body: Record<string, unknown>, onWait: (message: string) => void, stopped: () => boolean): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    let problem: string
+    try {
+      const res = await fetch('/api/cqc-reports/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (res.ok) return data as T
+      // 504 = the step ran past Vercel's time limit; data.retry = a passing problem on the server
+      if (res.status !== 504 && !data.retry) throw new Error(data.error ?? 'Something went wrong')
+      problem = data.error ?? 'The step took too long.'
+    } catch (e) {
+      if (!(e instanceof TypeError)) throw e // TypeError = the request never got an answer
+      problem = 'The connection was lost.'
+    }
+    if (attempt >= RETRY_WAITS.length) throw new Error(`${problem} Gave up after trying for about 20 minutes. Press the button again to carry on.`)
+    for (let left = RETRY_WAITS[attempt]; left > 0; left--) {
+      if (stopped()) throw new StoppedError('Stopped. Press the button again to carry on.')
+      onWait(`${problem} Trying again in ${left}s…`)
+      await wait(1)
+    }
+  }
+}
+
+// Keeps the screen (and so the computer) awake while an update runs. Browsers drop the lock
+// when the tab is hidden, so it is asked for again whenever the tab comes back into view.
+function useWakeLock(active: boolean) {
+  useEffect(() => {
+    if (!active || !('wakeLock' in navigator)) return
+    let lock: WakeLockSentinel | null = null
+    let ended = false
+    const request = async () => {
+      if (ended || document.visibilityState !== 'visible') return
+      try { lock = await navigator.wakeLock.request('screen') } catch { /* not allowed here; carry on without */ }
+    }
+    const onVisible = () => { if (document.visibilityState === 'visible') request() }
+    request()
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      ended = true
+      document.removeEventListener('visibilitychange', onVisible)
+      lock?.release().catch(() => {})
+    }
+  }, [active])
 }
 
 // The CQC Standards page section for inspection reports of other GP practices:
@@ -31,6 +77,10 @@ export default function CqcReportThemes({ isManager }: { isManager: boolean }) {
   const [progress, setProgress] = useState('')
   const [error, setError] = useState('')
   const stopRef = useRef(false)
+  useWakeLock(busy)
+
+  const run = useCallback(<T,>(body: Record<string, unknown>, label: string) =>
+    step<T>(body, waiting => setProgress(`${label} ${waiting}`), () => stopRef.current), [])
 
   const load = useCallback(async () => {
     const { data, error: themeError } = await supabase
@@ -55,14 +105,14 @@ export default function CqcReportThemes({ isManager }: { isManager: boolean }) {
   useEffect(() => { load() }, [load])
 
   function stopped() {
-    if (stopRef.current) throw new Error('Stopped. Press Update again to carry on.')
+    if (stopRef.current) throw new StoppedError('Stopped. Press the button again to carry on.')
   }
 
   async function readAndSummarise() {
     let total = 0
     for (;;) {
       stopped()
-      const r = await step<{ read: number; failed: number; remaining: number }>({ step: 'read' })
+      const r = await run<{ read: number; failed: number; remaining: number }>({ step: 'read' }, `Reading reports: ${total} read.`)
       total += r.read
       setProgress(`Reading reports: ${total} read, ${r.remaining} to go`)
       if (r.remaining === 0 || r.read + r.failed === 0) break
@@ -70,16 +120,20 @@ export default function CqcReportThemes({ isManager }: { isManager: boolean }) {
     for (const [i, area] of THEME_AREAS.entries()) {
       stopped()
       setProgress(`Summarising what CQC picks up on: ${i + 1} of ${THEME_AREAS.length} areas`)
-      await step({ step: 'summarise', area })
+      await run({ step: 'summarise', area }, `Summarising area ${i + 1} of ${THEME_AREAS.length}.`)
     }
   }
 
-  async function update(fullUpdate: boolean) {
+  async function update(mode: 'full' | 'carry-on' | 'retry-failed') {
     setError('')
     setBusy(true)
     stopRef.current = false
     try {
-      if (fullUpdate) {
+      if (mode === 'retry-failed') {
+        setProgress('Putting the reports that couldn’t be read back on the list...')
+        await run({ step: 'retry' }, 'Resetting.')
+      }
+      if (mode === 'full') {
         const since = new Date()
         since.setFullYear(since.getFullYear() - YEARS_BACK)
         const sinceText = since.toISOString().slice(0, 10)
@@ -88,7 +142,7 @@ export default function CqcReportThemes({ isManager }: { isManager: boolean }) {
         const ids: string[] = []
         for (let page = 1, totalPages = 1; page <= totalPages; page++) {
           stopped()
-          const r = await step<{ locationIds: string[]; totalPages: number }>({ step: 'list', page })
+          const r = await run<{ locationIds: string[]; totalPages: number }>({ step: 'list', page }, 'Getting the list of GP practices.')
           ids.push(...r.locationIds)
           totalPages = r.totalPages
         }
@@ -101,7 +155,7 @@ export default function CqcReportThemes({ isManager }: { isManager: boolean }) {
           stopped()
           setProgress(`Finding recent reports: ${Math.min(i + LOCATIONS_PER_STEP, ids.length)} of ${ids.length} locations checked, ${found} reports found`
             + (notGp ? `, ${notGp} not GP practices` : '') + (failed ? `, ${failed} couldn’t be checked` : ''))
-          const r = await step<{ found: number; failed?: number; notGp?: number; firstError?: string }>({ step: 'locations', locationIds: ids.slice(i, i + LOCATIONS_PER_STEP), since: sinceText })
+          const r = await run<{ found: number; failed?: number; notGp?: number; firstError?: string }>({ step: 'locations', locationIds: ids.slice(i, i + LOCATIONS_PER_STEP), since: sinceText }, `Finding recent reports: ${found} found.`)
           found += r.found
           failed += r.failed ?? 0
           notGp += r.notGp ?? 0
@@ -156,16 +210,21 @@ export default function CqcReportThemes({ isManager }: { isManager: boolean }) {
               </button>
             ) : (
               <div className="space-y-2">
-                <button onClick={() => update(true)} className="w-full bg-purple-600 text-white rounded-xl py-2.5 font-semibold text-sm">
+                <button onClick={() => update('full')} className="w-full bg-purple-600 text-white rounded-xl py-2.5 font-semibold text-sm">
                   {counts.done ? 'Update from CQC' : 'Read CQC inspection reports'}
                 </button>
                 {counts.pending > 0 && (
-                  <button onClick={() => update(false)} className="w-full bg-white border border-purple-300 text-purple-700 rounded-xl py-2.5 font-semibold text-sm">
+                  <button onClick={() => update('carry-on')} className="w-full bg-white border border-purple-300 text-purple-700 rounded-xl py-2.5 font-semibold text-sm">
                     Carry on reading the {counts.pending} reports still to read
                   </button>
                 )}
+                {counts.failed > 0 && (
+                  <button onClick={() => update('retry-failed')} className="w-full bg-white border border-gray-300 text-gray-700 rounded-xl py-2.5 font-semibold text-sm">
+                    Try the {counts.failed} that couldn’t be read again
+                  </button>
+                )}
                 <p className="text-[11px] text-gray-400">
-                  The first update reads a couple of thousand reports and can take an hour or more. Keep this page open; if it stops, press the button again to carry on.
+                  The first update reads a couple of thousand reports and can take an hour or more. Keep this tab open and in front: it keeps the screen awake while it runs, and rides out a dropped connection for up to 20 minutes. If it does stop, press the button again to carry on.
                 </p>
               </div>
             )
