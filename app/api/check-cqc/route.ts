@@ -32,6 +32,30 @@ function asObject(g: ReviewGap): ReviewGapObject {
   return typeof g === 'string' ? { level: 'missing', text: g, status: 'open' } : { ...g, status: gapStatus(g) }
 }
 
+// Two findings are treated as the same point when most of the key words of the shorter one
+// appear in the other. Catches the AI re-raising a finding in different words.
+const STOP_WORDS = new Set('that this with from have does not policy practice which will their there should about into what been they than also only more such when where under other'.split(' '))
+function keyWords(text: string) {
+  return new Set(text.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(w => w.length >= 4 && !STOP_WORDS.has(w)))
+}
+function sameFinding(a: string, b: string) {
+  const A = keyWords(a)
+  const B = keyWords(b)
+  if (!A.size || !B.size) return false
+  let shared = 0
+  for (const w of A) if (B.has(w)) shared++
+  return shared / Math.min(A.size, B.size) >= 0.6
+}
+
+// Keeps the first of any findings that make the same point
+function withoutRepeats(gaps: ReviewGapObject[], already: ReviewGapObject[] = []) {
+  const kept: ReviewGapObject[] = []
+  for (const g of gaps) {
+    if (![...already, ...kept].some(k => sameFinding(k.text, g.text))) kept.push(g)
+  }
+  return kept
+}
+
 function findingLine(g: ReviewGapObject) {
   return `[${g.level}] ${g.text}${g.source ? ` (${g.source})` : ''}`
 }
@@ -166,7 +190,8 @@ export async function POST(request: Request) {
   // and drop findings already marked fixed last time. Optional suggestions from older
   // checks are dropped too: the check now only raises missing or inadequate content.
   const previousGaps = (previous?.gaps ?? []).map(asObject)
-  const followUp = previousGaps.filter(g => g.status === 'open' && g.level !== 'suggestion')
+  // Repeats saved by earlier checks are merged here, so a re-check tidies them up
+  const followUp = withoutRepeats(previousGaps.filter(g => g.status === 'open' && g.level !== 'suggestion'))
   const closed = previousGaps.filter(g => isClosedByManager(g))
   const isRecheck = !!previous
 
@@ -186,7 +211,7 @@ ${followUp.length ? `
 Findings from the last check that were still open (numbered):
 ${followUp.map((g, i) => `${i + 1}. ${findingLine(g)}`).join('\n')}
 
-For each numbered finding, decide whether the document now adequately addresses it ("resolved") or not ("open"). Judge it on the current document only.` : ''}
+For each numbered finding, decide whether the document now adequately addresses it ("resolved") or not ("open"). Judge it on the current document only. Give each one's status in "previous" ONLY: never list a numbered finding again in "gaps", even in different words, because it is already kept.` : ''}
 ${closed.length ? `
 The manager has already considered these and decided not to act on them. Do NOT raise them again, or anything substantially the same:
 ${closed.map(g => `- ${findingLine(g)}`).join('\n')}` : ''}
@@ -270,7 +295,8 @@ ${documentText}${truncated ? '\n\n[The document continues beyond this point but 
       status: statuses.get(i + 1) === 'resolved' ? 'resolved' : 'open',
     }))
 
-    const newGaps = normaliseGaps(parsed.gaps, !!inspection.text)
+    // New findings only: anything that repeats an earlier finding (open, fixed or closed) is dropped
+    const newGaps = withoutRepeats(normaliseGaps(parsed.gaps, !!inspection.text), [...followUp, ...closed])
 
     const review: AiReview = {
       standard,
