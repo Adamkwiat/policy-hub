@@ -11,6 +11,7 @@ const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })
 const STANDARD_GUIDANCE = cqcStandardGuidanceText()
 const MAX_TURNS = 20
 const MAX_MESSAGE_LENGTH = 4000
+const MAX_DOCUMENT_CHARS = 200000 // the whole policy, as in the CQC check
 
 type ChatMessage = { role: 'user' | 'assistant'; content: string }
 
@@ -83,7 +84,7 @@ If the policy is fine as it is for what the manager asked, say so plainly (e.g. 
 Be concise. This is assistive guidance for a human to review, not a formal compliance determination.
 
 Policy text:
-${doc.content.slice(0, 15000)}`
+${doc.content.slice(0, MAX_DOCUMENT_CHARS)}${doc.content.length > MAX_DOCUMENT_CHARS ? '\n\n[The document continues beyond this point but was too long to include in full.]' : ''}`
 
   try {
     const message = await anthropic.messages.create({
