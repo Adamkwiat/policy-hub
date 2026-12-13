@@ -64,7 +64,7 @@ const MAX_CHARS_PER_SOURCE = 10000
 const MAX_REFERENCE_CHARS = 80000
 const MAX_CHOSEN_PAGES = 6 // picked automatically
 const MAX_PICKED_PAGES = 8 // chosen by a manager (components/CqcGuidance.tsx)
-const MAX_DOCUMENT_CHARS = 60000 // whole policy for all but very long documents
+const MAX_DOCUMENT_CHARS = 200000 // about 30,000 words: the whole of any practice policy or handbook
 const MODEL = 'claude-haiku-4-5-20251001'
 
 type Source = { title: string; url: string; content: string }
@@ -236,7 +236,7 @@ New findings on a re-check: only add findings that follow the rules in step 3 be
   try {
     message = await anthropic.messages.create({
       model: MODEL,
-      max_tokens: 2048,
+      max_tokens: 4096,
       temperature: 0,
       messages: [
         {
