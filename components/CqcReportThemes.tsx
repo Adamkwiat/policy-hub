@@ -197,7 +197,11 @@ export default function CqcReportThemes({ isManager }: { isManager: boolean }) {
             {counts.done} reports read
             {counts.pending ? ` · ${counts.pending} still to read` : ''}
             {counts.failed ? ` · ${counts.failed} couldn’t be read` : ''}
-            {lastUpdated ? ` · updated ${new Date(lastUpdated).toLocaleDateString('en-GB')}` : ''}
+          </p>
+          <p className="text-sm font-medium text-gray-700">
+            {lastUpdated
+              ? `Last updated from CQC: ${new Date(lastUpdated).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}`
+              : 'Not yet updated from CQC'}
           </p>
 
           {error && <p className="text-sm text-red-600">{error}</p>}

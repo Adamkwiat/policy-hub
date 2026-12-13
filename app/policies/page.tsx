@@ -718,7 +718,10 @@ export default function PoliciesPage() {
                     <p className="text-[11px] text-amber-700">This document is very long; only the first part was checked.</p>
                   )}
                   {previewingDoc.ai_review.checked_at && (
-                    <p className="text-[11px] text-blue-400">Checked {new Date(previewingDoc.ai_review.checked_at).toLocaleDateString('en-GB')}</p>
+                    <p className="text-[11px] text-blue-400">
+                      Checked {new Date(previewingDoc.ai_review.checked_at).toLocaleDateString('en-GB')}
+                      {previewingDoc.ai_review.inspection_updated && ` · against CQC inspection findings last updated ${new Date(previewingDoc.ai_review.inspection_updated).toLocaleDateString('en-GB')}`}
+                    </p>
                   )}
                   <p className="text-[11px] text-blue-400">AI-assisted suggestion — review before relying on it.</p>
                   {previewingDoc.content && <CqcChat key={previewingDoc.id} documentId={previewingDoc.id} />}
