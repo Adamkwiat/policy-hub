@@ -654,7 +654,10 @@ export default function AuditsPage() {
                     <p className="text-[11px] text-amber-700">This document is very long; only the first part was checked.</p>
                   )}
                   {previewingAudit.ai_review.checked_at && (
-                    <p className="text-[11px] text-blue-400">Checked {new Date(previewingAudit.ai_review.checked_at).toLocaleDateString('en-GB')}</p>
+                    <p className="text-[11px] text-blue-400">
+                      Checked {new Date(previewingAudit.ai_review.checked_at).toLocaleDateString('en-GB')}
+                      {previewingAudit.ai_review.inspection_updated && ` · against CQC inspection findings last updated ${new Date(previewingAudit.ai_review.inspection_updated).toLocaleDateString('en-GB')}`}
+                    </p>
                   )}
                   <p className="text-[11px] text-blue-400">AI-assisted suggestion — review before relying on it.</p>
                 </div>

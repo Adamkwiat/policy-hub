@@ -124,14 +124,17 @@ async function referenceSources(documentName: string, content: string, previousI
 
 // What inspectors keep picking up on at other GP practices, for this policy's area(s),
 // from CQC inspection reports read on the CQC Standards page. Empty until that's been done.
-async function inspectionThemes(documentName: string, content: string): Promise<{ text: string; areas: string[] }> {
+async function inspectionThemes(documentName: string, content: string): Promise<{ text: string; areas: string[]; updated?: string }> {
   const supabase = await serverSupabase()
   // Missing table (supabase/010 not run yet) just means no themes
   const { data } = await supabase.from('cqc_report_themes').select('area, themes, report_count, updated_at')
   if (!data?.length) return { text: '', areas: [] }
   const chosen = await chooseThemeAreas(anthropic, data as ThemeRow[], documentName, content)
   const text = themesText(chosen)
-  return { text, areas: text ? chosen.map(r => r.area) : [] }
+  if (!text) return { text, areas: [] }
+  // The newest summary among the areas used, i.e. when they were last updated from CQC
+  const updated = chosen.reduce<string | undefined>((latest, r) => (!latest || r.updated_at > latest ? r.updated_at : latest), undefined)
+  return { text, areas: chosen.map(r => r.area), updated }
 }
 
 // Joins the sources up to the size limit; returns the text and which sources made it in
@@ -280,6 +283,7 @@ ${documentText}${truncated ? '\n\n[The document continues beyond this point but 
       reference_ids: pageIds,
       checked_at: new Date().toISOString(),
       ...(truncated ? { truncated: true } : {}),
+      ...(inspection.updated ? { inspection_updated: inspection.updated } : {}),
     }
     return Response.json(review)
   } catch (e) {
