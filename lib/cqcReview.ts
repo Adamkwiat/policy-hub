@@ -29,6 +29,7 @@ export type AiReview = {
   outdated?: boolean // a new version of the file was uploaded after this check
   truncated?: boolean // the document was longer than the check could read
   inspection_updated?: string // ISO date the inspection findings it used were last updated from CQC
+  content_hash?: string // SHA-256 of the text checked, so a re-check can tell if the policy has changed
 }
 
 export function gapLevel(gap: ReviewGap): GapLevel | null {
