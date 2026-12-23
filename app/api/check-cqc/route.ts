@@ -1,3 +1,4 @@
+import { createHash } from 'crypto'
 import Anthropic from '@anthropic-ai/sdk'
 import { cqcStandardGuidanceText, cqcStandardNames } from '@/lib/cqcStandards'
 import { requireUser, serverSupabase } from '@/lib/require-user'
@@ -194,6 +195,12 @@ export async function POST(request: Request) {
   const followUp = withoutRepeats(previousGaps.filter(g => g.status === 'open' && g.level !== 'suggestion'))
   const closed = previousGaps.filter(g => isClosedByManager(g))
   const isRecheck = !!previous
+  // Only an edited policy can fix a finding. If the text is the same as at the last check,
+  // earlier findings stay open until a manager closes them. A new upload marks the last
+  // review outdated; older reviews without a hash count as unchanged unless outdated.
+  const contentHash = createHash('sha256').update(content).digest('hex')
+  const unchanged = isRecheck && !previous.outdated && (!previous.content_hash || previous.content_hash === contentHash)
+  const canResolve = isRecheck && followUp.length > 0 && !unchanged
 
   const [{ sources, pageIds }, inspection] = await Promise.all([
     referenceSources(document_name ?? '', content, previous?.reference_ids ?? []),
@@ -211,7 +218,9 @@ ${followUp.length ? `
 Findings from the last check that were still open (numbered):
 ${followUp.map((g, i) => `${i + 1}. ${findingLine(g)}`).join('\n')}
 
-For each numbered finding, decide whether the document now adequately addresses it ("resolved") or not ("open"). Judge it on the current document only. Give each one's status in "previous" ONLY: never list a numbered finding again in "gaps", even in different words, because it is already kept.` : ''}
+${canResolve
+  ? `For each numbered finding, decide whether the document now adequately addresses it ("resolved") or not ("open"). Judge it on the current document only. Give each one's status in "previous" ONLY: never list a numbered finding again in "gaps", even in different words, because it is already kept.`
+  : `The document has not changed since the last check, so these findings stay open. Never list a numbered finding again in "gaps", even in different words, because it is already kept.`}` : ''}
 ${closed.length ? `
 The manager has already considered these and decided not to act on them. Do NOT raise them again, or anything substantially the same:
 ${closed.map(g => `- ${findingLine(g)}`).join('\n')}` : ''}
@@ -219,7 +228,7 @@ ${closed.map(g => `- ${findingLine(g)}`).join('\n')}` : ''}
 New findings on a re-check: only add findings that follow the rules in step 3 below and were not raised before.
 ` : ''
 
-  const findingsInstruction = `3. ${isRecheck && followUp.length ? 'Give the status of each numbered finding above, then list' : 'List'} ${isRecheck ? 'any NEW ' : 'any '}findings, applying this STRICT test. Only raise something if ALL of these are true:
+  const findingsInstruction = `3. ${canResolve ? 'Give the status of each numbered finding above, then list' : 'List'} ${isRecheck ? 'any NEW ' : 'any '}findings, applying this STRICT test. Only raise something if ALL of these are true:
    - ${referenceText ? 'The guidance' : 'The CQC standards'} or the law clearly REQUIRES it to be in a policy like this one (not just good practice or "nice to have").
    - It is genuinely ABSENT from the document, or what the document says is WRONG or so thin that it would not meet that requirement.
    - You are confident about both of the above after reading the whole document.
@@ -228,7 +237,7 @@ New findings on a re-check: only add findings that follow the rules in step 3 be
    Separately, for each thing CQC inspectors picked up on at other practices (listed above) that this policy should cover but clearly doesn't, add a finding with "level": "inspection" saying briefly what the policy lacks. Only include ones that genuinely apply to this policy and are clearly absent after reading the whole document; leave out anything already raised as "missing".` : ''}
    If nothing meets the test, give an EMPTY list. An empty list is a perfectly good and expected result.`
 
-  const jsonShape = isRecheck && followUp.length
+  const jsonShape = canResolve
     ? `{"standard": "Safe" | "Effective" | "Caring" | "Responsive" | "Well-led" | "None", "assessment": "string", "previous": [{"n": 1, "status": "resolved" | "open"}], "gaps": [{"level": "missing"${inspection.text ? ' | "inspection"' : ''}, "text": "string", "source": "string"}]}`
     : `{"standard": "Safe" | "Effective" | "Caring" | "Responsive" | "Well-led" | "None", "assessment": "string", "gaps": [{"level": "missing"${inspection.text ? ' | "inspection"' : ''}, "text": "string", "source": "string"}]}`
 
@@ -292,7 +301,7 @@ ${documentText}${truncated ? '\n\n[The document continues beyond this point but 
     }
     const followedUp = followUp.map((g, i): ReviewGapObject => ({
       ...g,
-      status: statuses.get(i + 1) === 'resolved' ? 'resolved' : 'open',
+      status: canResolve && statuses.get(i + 1) === 'resolved' ? 'resolved' : 'open',
     }))
 
     // New findings only: anything that repeats an earlier finding (open, fixed or closed) is dropped
@@ -308,6 +317,7 @@ ${documentText}${truncated ? '\n\n[The document continues beyond this point but 
       ],
       reference_ids: pageIds,
       checked_at: new Date().toISOString(),
+      content_hash: contentHash,
       ...(truncated ? { truncated: true } : {}),
       ...(inspection.updated ? { inspection_updated: inspection.updated } : {}),
     }
